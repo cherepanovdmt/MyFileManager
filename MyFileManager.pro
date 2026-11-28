@@ -21,6 +21,8 @@ SOURCES += \
     main.cpp \
     mainwindow.cpp \
     platformhelper.cpp \
+    settingsdialog.cpp \
+    thememanager.cpp \
     thumbnailiconprovider.cpp \
     topglassbar.cpp
 
@@ -29,6 +31,8 @@ HEADERS += \
     filepane.h \
     mainwindow.h \
     platformhelper.h \
+    settingsdialog.h \
+    thememanager.h \
     thumbnailiconprovider.h \
     topglassbar.h
 

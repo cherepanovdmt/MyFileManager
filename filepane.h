@@ -67,10 +67,11 @@ public:
 signals:
     void activated(FilePane *pane);
     void pathChanged(const QString &newPath);
-    void paneDraggedOut(FilePane *pane, const QPoint &globalPos, const QRect &ghostRect);
+    void paneDraggedOut(FilePane *pane, const QPoint &globalPos, const QRect &ghostRect, FloatingPaneGhost *ghost);
     void contextMenuRequested(FilePane *pane, const QPoint &pos);
     void closeRequested(FilePane *pane);
     void paneDragStateChanged(FilePane *pane, bool isDetached);
+
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

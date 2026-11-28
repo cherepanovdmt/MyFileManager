@@ -31,7 +31,8 @@ public:
 
     void dockPaneFromExternal(const QString &path);
     bool canAcceptDockAt(const QPoint &globalPos) const;
-    static void launchExpandedWindow(const QString &path, const QRect &startRect);
+    static void launchExpandedWindow(const QString &path, const QRect &startRect, FloatingPaneGhost *ghost = nullptr);
+
 
 private slots:
     void on_action_2_triggered();
@@ -48,7 +49,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
-
+void showEvent(QShowEvent *event) override;
 private:
     QParallelAnimationGroup *activeReflowGroup = nullptr;
 
@@ -65,6 +66,7 @@ private:
 
     QStringList bookmarks;
     QMenu *bookmarksMenu = nullptr;
+    void applyTheme();
 
     void setActivePane(FilePane *pane);
     void removePane(FilePane *pane);
@@ -123,6 +125,7 @@ private:
     void setupBookmarksBoard();
     void rebuildBookmarksBoard();
     void updateWorkspaceState(bool animatePanes = false);
+    bool m_blurApplied = false;
 };
 
 #endif // MAINWINDOW_H

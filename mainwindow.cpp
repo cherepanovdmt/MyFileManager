@@ -3,7 +3,7 @@
 #include "Theme.h"
 #include "platformhelper.h"
 #include "thumbnailiconprovider.h"
-
+#include "thememanager.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QFileDialog>
@@ -42,12 +42,18 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QSharedPointer>
+#include <QShowEvent>
+#include "settingsdialog.h"
+
+
 namespace {
 class SmoothWindowRevealOverlay : public QWidget
 {
 public:
+    std::function<void()> onFirstFrame;
+
     SmoothWindowRevealOverlay(const QRect &cardStartRect, const QRect &winEndRect, const QString &title)
-        : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
+        : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowTransparentForInput),
           m_startRect(cardStartRect.translated(-winEndRect.topLeft())),
           m_endRect(QRect(QPoint(0, 0), winEndRect.size())),
           m_title(title),
@@ -55,6 +61,7 @@ public:
     {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
         setGeometry(winEndRect);
     }
 
@@ -63,8 +70,16 @@ public:
         m_progress = t;
         update();
     }
+
+    void setOverlayOpacity(qreal alpha)
+    {
+        m_overlayOpacity = qBound(0.0, alpha, 1.0);
+        update();
+    }
+
     void printPerfSummary() const
     {
+#ifdef FILEPANE_PERF_LOG
         if (m_frameCount == 0) return;
         double avgUs = (m_totalPaintNsec / 1000.0) / m_frameCount;
         double avgMs = avgUs / 1000.0;
@@ -72,15 +87,19 @@ public:
                            << " | Средний кадр: " << QString::number(avgUs, 'f', 1) << " мкс ("
                            << QString::number(avgMs, 'f', 2) << " мс) | Запас по CPU: ~"
                            << qRound(1000.0 / qMax(0.01, avgMs)) << " FPS";
+#endif
     }
 
 protected:
     void paintEvent(QPaintEvent *) override
     {
+#ifdef FILEPANE_PERF_LOG
         QElapsedTimer frameTimer;
-            frameTimer.start();
+        frameTimer.start();
+#endif
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        p.setOpacity(m_overlayOpacity);
 
         auto lerp = [](int a, int b, qreal k) { return qRound(a + (b - a) * k); };
         QRect cur(
@@ -100,14 +119,14 @@ protected:
         winPath.addRoundedRect(ox, oy, w, h, Theme::kCardRadius, Theme::kCardRadius);
         p.fillPath(winPath, QColor(15, 15, 15, qRound(54 * m_progress)));
 
-        // 2. Верхний и нижний бары (38px, #B8B8B8 90%)
+        // 2. Верхний и нижний бары
         int barH = lerp(0, Theme::kTopBarHeight, m_progress);
         if (barH > 2) {
             p.fillRect(ox, oy, w, barH, QColor(184, 184, 184, qRound(230 * m_progress)));
             p.fillRect(ox, oy + h - barH, w, barH, QColor(184, 184, 184, qRound(230 * m_progress)));
         }
 
-        // 3. Левый бар (отступ 8px от баров и левого края)
+        // 3. Левый бар
         int topPad = barH + lerp(0, Theme::kOuterMargin, m_progress);
         int bottomPad = barH + lerp(0, Theme::kOuterMargin, m_progress);
         int leftPad = lerp(0, Theme::kOuterMargin, m_progress);
@@ -134,7 +153,6 @@ protected:
         p.setFont(QFont("Segoe UI", 9, QFont::Medium));
         p.drawText(QRect(cardRect.left() + 24, cardRect.top() + 18, cardRect.width() - 48, 20), Qt::AlignCenter, m_title);
 
-
         if (!m_folderIcon.isNull() && cardRect.height() > 90) {
             int iconSize = 48;
             QRect iconRect(
@@ -146,22 +164,36 @@ protected:
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
             p.drawPixmap(iconRect, m_folderIcon);
         }
-        qint64 elapsedNs = frameTimer.nsecsElapsed();
-            m_totalPaintNsec += elapsedNs;
-            m_frameCount++;
+
+#ifdef FILEPANE_PERF_LOG
+        m_totalPaintNsec += frameTimer.nsecsElapsed();
+        m_frameCount++;
+#endif
+
+        if (!m_firstFrameEmitted) {
+            m_firstFrameEmitted = true;
+            if (onFirstFrame) {
+                QTimer::singleShot(0, this, onFirstFrame);
+            }
         }
+    }
 
 private:
+#ifdef FILEPANE_PERF_LOG
     qint64 m_totalPaintNsec = 0;
     int m_frameCount = 0;
-
+#endif
+    bool m_firstFrameEmitted = false;
     QRect m_startRect;
     QRect m_endRect;
     QString m_title;
     qreal m_progress = 0.0;
+    qreal m_overlayOpacity = 1.0;
     QPixmap m_folderIcon;
 };
 } // namespace
+
+
 
 // ==========================================
 // Конструктор и управление панелями MainWindow
@@ -227,6 +259,17 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
         s_sharedFileModel->setFilter(QDir::NoDotAndDotDot | QDir::AllDirs | QDir::Files);
         s_sharedFileModel->setRootPath("");
         s_sharedFileModel->setIconProvider(s_sharedIconProvider);
+        static bool thumbConnected = false;
+        if (!thumbConnected && s_sharedIconProvider && s_sharedFileModel) {
+            thumbConnected = true;
+            QObject::connect(s_sharedIconProvider, &ThumbnailIconProvider::thumbnailReady, s_sharedFileModel, [](const QString &readyPath) {
+                QModelIndex idx = s_sharedFileModel->index(readyPath);
+                if (idx.isValid()) {
+                    emit s_sharedFileModel->dataChanged(idx, idx, {Qt::DecorationRole});
+                }
+            });
+        }
+
     }
 
     dirModel = s_sharedDirModel;
@@ -269,6 +312,9 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
     setupLeftSidebar();
     setupBreadcrumbs();
     setupBookmarksBoard();
+    connect(ThemeManager::instance(), &ThemeManager::themeChanged, this, &MainWindow::applyTheme);
+    QTimer::singleShot(0, this, &MainWindow::applyTheme);
+
 
     // Капсула поиска (#D9D9D9 50%, радиус 12px)
     searchContainer = new QWidget(this);
@@ -311,9 +357,6 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
 
     setAttribute(Qt::WA_TranslucentBackground);
     setAutoFillBackground(false);
-    if (initialPath.isEmpty()) {
-        PlatformHelper::enableGlassBlur(this);
-    }
 
     ui->centralwidget->setAttribute(Qt::WA_TranslucentBackground);
     ui->centralwidget->setStyleSheet("#centralwidget { background: transparent; }");
@@ -382,7 +425,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                     pane->setIconSizePx(savedIconSize);
 
                     // Новая папка появляется справа от существующих и плавно сдвигает их
-                    if (panesHolder && !panes.isEmpty()) {
+                    if (panesHolder && !panes.isEmpty() && panesHolder->width() > 0 && panesHolder->height() > 0) {
                         pane->setGeometry(panesHolder->width(), 0, qMax(180, panesHolder->width() / (panes.size() + 1)), panesHolder->height());
                     }
                     pane->show();
@@ -394,9 +437,16 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                     connect(pane, &FilePane::closeRequested, this, [this](FilePane *targetPane) {
                         removePane(targetPane);
                     });
-                    connect(pane, &FilePane::paneDragStateChanged, this, [this](FilePane *, bool) {
-                        updateWorkspaceState(true);
+                    connect(pane, &FilePane::paneDragStateChanged, this, [this](FilePane *draggedPane, bool dragging) {
+                        if (!draggedPane) return;
+                        if (dragging) {
+                            draggedPane->hide();
+                        } else if (panes.contains(draggedPane)) {
+                            draggedPane->show();
+                        }
+                        updateWorkspaceState();
                     });
+
                     connect(pane, &FilePane::pathChanged, this, [this, pane](const QString &newPath) {
                         if (pane == activePane) {
                             updateBreadcrumbs(newPath);
@@ -410,7 +460,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                     connect(pane, &FilePane::contextMenuRequested, this, [this](FilePane *targetPane, const QPoint &pos) {
                         showPaneContextMenu(targetPane, pos);
                     });
-                    connect(pane, &FilePane::paneDraggedOut, this, [this](FilePane *draggedPane, const QPoint &globalPos, const QRect &ghostRect) {
+                    connect(pane, &FilePane::paneDraggedOut, this, [this](FilePane *draggedPane, const QPoint &globalPos, const QRect &ghostRect, FloatingPaneGhost *ghost) {
                         QString targetPath = draggedPane->currentPath();
                         MainWindow *targetWin = nullptr;
                         for (QWidget *w : QApplication::topLevelWidgets()) {
@@ -425,6 +475,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                             }
                         }
                         if (targetWin) {
+                            if (ghost) { ghost->hide(); ghost->deleteLater(); }
                             targetWin->dockPaneFromExternal(targetPath);
                             targetWin->raise();
                             targetWin->activateWindow();
@@ -433,12 +484,14 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         }
                         QRect myRect(mapToGlobal(QPoint(0, 0)), size());
                         if (myRect.contains(globalPos)) {
+                            if (ghost) { ghost->hide(); ghost->deleteLater(); }
                             updateWorkspaceState(true);
                             return;
                         }
                         removePane(draggedPane);
-                        MainWindow::launchExpandedWindow(targetPath, ghostRect);
+                        MainWindow::launchExpandedWindow(targetPath, ghostRect, ghost);
                     });
+
 
                     setActivePane(pane);
                     pane->setCurrentPath(path);
@@ -515,77 +568,73 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                     }
                 }
 
-                void MainWindow::launchExpandedWindow(const QString &path, const QRect &startRect)
-                {
-                    QElapsedTimer launchTimer;
-                    launchTimer.start();
+                void MainWindow::launchExpandedWindow(const QString &path, const QRect &startRect, FloatingPaneGhost *sourceGhost)
+                    {
+                    QScreen *screen = QGuiApplication::screenAt(startRect.center());
+                    if (!screen) screen = QGuiApplication::primaryScreen();
+                    QRect avail = screen ? screen->availableGeometry() : QRect(100, 100, 1280, 800);
 
-                    QRect targetGeom(startRect.center().x() - 490, startRect.center().y() - 320, 980, 640);
-                    if (QScreen *scr = QGuiApplication::screenAt(startRect.center())) {
-                        QRect avail = scr->availableGeometry();
-                        targetGeom.moveLeft(qBound(avail.left() + 20, targetGeom.left(), avail.right() - targetGeom.width() - 20));
-                        targetGeom.moveTop(qBound(avail.top() + 20, targetGeom.top(), avail.bottom() - targetGeom.height() - 20));
+                    int targetW = qBound(760, int(avail.width() * 0.68), 1180);
+                    int targetH = qBound(520, int(avail.height() * 0.72), 860);
+
+                    QRect targetGeom(
+                        qBound(avail.left() + 16, startRect.center().x() - targetW / 2, avail.right() - targetW - 16),
+                        qBound(avail.top() + 16, startRect.center().y() - targetH / 2, avail.bottom() - targetH - 16),
+                        targetW,
+                        targetH
+                    );
+
+                    auto *overlay = new SmoothWindowRevealOverlay(startRect, targetGeom, path);
+
+                    // 1. Создаем окно сразу нормально, без WA_DontShowOnScreen
+                    MainWindow *w = new MainWindow(path);
+                    w->setAttribute(Qt::WA_DeleteOnClose, true);
+                    w->setGeometry(targetGeom);
+                    w->setWindowOpacity(0.0);
+                    w->show();
+
+                    // Поднимаем оверлей поверх нового прозрачного окна
+                    overlay->show();
+                    overlay->raise();
+
+                    if (sourceGhost) {
+                        sourceGhost->hide();
+                        sourceGhost->deleteLater();
                     }
 
-                    QString title = QFileInfo(path).fileName();
-                    if (title.isEmpty()) title = path;
+                    QPointer<MainWindow> safeW(w);
+                    QPointer<SmoothWindowRevealOverlay> safeOverlay(overlay);
 
-                    auto *overlay = new SmoothWindowRevealOverlay(startRect, targetGeom, title);
-                    overlay->show();
+                    // 2. Плавный кросс-фейд с оверлея на реальное окно
+                    auto *revealAnim = new QVariantAnimation(overlay);
+                    revealAnim->setDuration(300);
+                    revealAnim->setStartValue(0.0);
+                    revealAnim->setEndValue(1.0);
+                    revealAnim->setEasingCurve(QEasingCurve::OutCubic);
 
-                    qDebug().nospace() << "[PERF Launch] Старт оверлея за: "
-                                       << QString::number(launchTimer.nsecsElapsed() / 1000.0, 'f', 1) << " мкс";
-
-                    auto preparedWin = QSharedPointer<QPointer<MainWindow>>::create();
-
-                    QTimer::singleShot(0, overlay, [preparedWin, path, targetGeom]() {
-                        QElapsedTimer prepTimer;
-                        prepTimer.start();
-
-                        MainWindow *w = new MainWindow(path);
-                        w->setAttribute(Qt::WA_DeleteOnClose);
-                        w->setAttribute(Qt::WA_DontShowOnScreen, true);
-                        w->setGeometry(targetGeom);
-                        w->show();
-                        PlatformHelper::enableGlassBlur(w);
-                        w->hide();
-                        w->setAttribute(Qt::WA_DontShowOnScreen, false);
-                        *preparedWin = w;
-
-                        qDebug().nospace() << "[PERF Prep] Фоновый прогрев MainWindow занял: "
-                                           << QString::number(prepTimer.nsecsElapsed() / 1000000.0, 'f', 2) << " мс";
-                    });
-
-                    auto *anim = new QVariantAnimation(overlay);
-                    anim->setDuration(240);
-                    anim->setStartValue(0.0);
-                    anim->setEndValue(1.0);
-                    anim->setEasingCurve(QEasingCurve::OutQuint);
-                    QObject::connect(anim, &QVariantAnimation::valueChanged, overlay, [overlay](const QVariant &v) {
-                        overlay->setProgress(v.toReal());
-                    });
-                    QObject::connect(anim, &QVariantAnimation::finished, overlay, [overlay, preparedWin, path, targetGeom]() {
-                        overlay->printPerfSummary();
-
-                        QElapsedTimer showTimer;
-                        showTimer.start();
-
-                        MainWindow *newWin = *preparedWin;
-                        if (!newWin) {
-                            newWin = new MainWindow(path);
-                            newWin->setAttribute(Qt::WA_DeleteOnClose);
-                            newWin->setGeometry(targetGeom);
+                    QObject::connect(revealAnim, &QVariantAnimation::valueChanged, overlay, [safeW, safeOverlay](const QVariant &val) {
+                        double p = val.toDouble();
+                        if (safeW) {
+                            safeW->setWindowOpacity(p);
                         }
-                        newWin->show();
-                        newWin->raise();
-                        newWin->activateWindow();
-
-                        qDebug().nospace() << "[PERF Show] Показ готового окна занял: "
-                                           << QString::number(showTimer.nsecsElapsed() / 1000.0, 'f', 1) << " мкс";
-
-                        QTimer::singleShot(15, overlay, &QObject::deleteLater);
+                        if (safeOverlay) {
+                            safeOverlay->setWindowOpacity(1.0 - p);
+                        }
                     });
-                    anim->start(QAbstractAnimation::DeleteWhenStopped);
+
+                    QObject::connect(revealAnim, &QVariantAnimation::finished, overlay, [safeW, safeOverlay]() {
+                        if (safeW) {
+                            safeW->setWindowOpacity(1.0);
+                            safeW->raise();
+                            safeW->activateWindow();
+                        }
+                        if (safeOverlay) {
+                            safeOverlay->close();
+                            safeOverlay->deleteLater();
+                        }
+                    });
+
+                    revealAnim->start(QAbstractAnimation::DeleteWhenStopped);
                 }
 
 
@@ -593,105 +642,118 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                 // Пиксельный расчёт ширины папок (W - 8*(n-1)) / n + синхронная FLIP-анимация заполнения
                 // ==========================================
 
-                    void MainWindow::layoutPanesAnimated(bool animate)
-                    {
-                        if (!panesHolder) return;
+                void MainWindow::layoutPanesAnimated(bool animate)
+                {
+                    if (!panesHolder) return;
 
-                        // Если сейчас уже идёт плавная анимация, не даём фоновому Resize-событию её прерывать!
-                        if (!animate && activeReflowGroup && activeReflowGroup->state() == QAbstractAnimation::Running) {
-                            return;
-                        }
-
-                        QList<FilePane*> visiblePanes;
-                        for (FilePane *p : panes) {
-                            if (p->isDetached()) {
-                                p->hide();
-                            } else {
-                                p->show();
-                                visiblePanes.append(p);
-                            }
-                        }
-
-                int n = visiblePanes.size();
-                if (n == 0) return;
-                int totalW = panesHolder->width();
-                int totalH = panesHolder->height();
-                if (totalW <= 0 || totalH <= 0) return;
-                // Формула из ТЗ: (d - 8*(n - 1)) / n с округлением вниз и раскидыванием остатка по ±1 пикселю
-                int totalGaps = Theme::kPaneSpacing * (n - 1);
-                int availableW = qMax(n * 40, totalW - totalGaps);
-                int baseW = availableW / n;
-                int remainder = availableW % n;
-                QList<QRect> targetRects;
-                int curX = 0;
-                for (int i = 0; i < n; ++i) {
-                // Остаток раскидываем по +1 пикселю в ширину папок, чтобы сумма была строго равна totalW
-                int paneW = baseW + (i >= (n - remainder) ? 1 : 0);
-                targetRects.append(QRect(curX, 0, paneW, totalH));
-                curX += paneW + Theme::kPaneSpacing;
-                }
-                if (activeReflowGroup) {
-                    activeReflowGroup->stop();
-                    activeReflowGroup->deleteLater();
-                    activeReflowGroup = nullptr;
-                }
-
-                if (!animate) {
-                    for (int i = 0; i < n; ++i) {
-                        visiblePanes[i]->setContentFrozen(false);
-                        visiblePanes[i]->setGeometry(targetRects[i]);
+                    if (!isVisible() || isMinimized()) {
+                        animate = false;
                     }
-                    return;
-                }
 
-                activeReflowGroup = new QParallelAnimationGroup(panesHolder);
-                QList<QPointer<FilePane>> animatedPanes;
-
-                for (int i = 0; i < n; ++i) {
-                    FilePane *p = visiblePanes[i];
-                    QRect startR = p->geometry();
-                    QRect endR = targetRects[i];
-                    if (startR == endR) continue;
-
-                    p->setContentFrozen(true);
-                    animatedPanes.append(p);
-
-                    QPropertyAnimation *anim = new QPropertyAnimation(p, "geometry", activeReflowGroup);
-                    anim->setDuration(Theme::kReflowAnimMs);
-                    anim->setStartValue(startR);
-                    anim->setEndValue(endR);
-                    anim->setEasingCurve(QEasingCurve::OutQuint);
-                    activeReflowGroup->addAnimation(anim);
-                }
-
-                if (activeReflowGroup->animationCount() > 0) {
-                    connect(activeReflowGroup, &QParallelAnimationGroup::finished, this, [this, animatedPanes]() {
-                        for (const auto &p : animatedPanes) {
-                            if (p) p->setContentFrozen(false);
-                        }
+                    // Если сейчас уже идёт плавная анимация, не даём фоновому Resize-событию её прерывать
+                    // В layoutPanesAnimated:
+                    if (!animate && activeReflowGroup && activeReflowGroup->state() == QAbstractAnimation::Running) {
+                        activeReflowGroup->stop();
+                        activeReflowGroup->deleteLater();
                         activeReflowGroup = nullptr;
-                    });
-                    activeReflowGroup->start(QAbstractAnimation::DeleteWhenStopped);
-                } else {
-                    delete activeReflowGroup;
-                    activeReflowGroup = nullptr;
+                    }
+
+                    QList<FilePane*> visiblePanes;
+                    for (FilePane *p : panes) {
+                        if (p->isDetached()) {
+                            // НЕ СКРЫВАЕМ ПАНЕЛЬ! Иначе она потеряет захват мыши и drag сломается.
+                        } else {
+                            p->show();
+                            visiblePanes.append(p);
+                        }
+                    }
+
+                    int n = visiblePanes.size();
+                    if (n == 0) return;
+                    int totalW = panesHolder->width();
+                    int totalH = panesHolder->height();
+                    if (totalW <= 0 || totalH <= 0) return;
+
+                    // Формула из ТЗ: (d - 8*(n - 1)) / n с округлением вниз и раскидыванием остатка по ±1 пикселю
+                    int totalGaps = Theme::kPaneSpacing * (n - 1);
+                    int availableW = qMax(n * 40, totalW - totalGaps);
+                    int baseW = availableW / n;
+                    int remainder = availableW % n;
+                    QList<QRect> targetRects;
+                    int curX = 0;
+                    for (int i = 0; i < n; ++i) {
+                        int paneW = baseW + (i >= (n - remainder) ? 1 : 0);
+                        targetRects.append(QRect(curX, 0, paneW, totalH));
+                        curX += paneW + Theme::kPaneSpacing;
+                    }
+
+                    if (activeReflowGroup) {
+                        Theme::endHighRefreshAnim();
+                        activeReflowGroup->stop();
+                        activeReflowGroup->deleteLater();
+                        activeReflowGroup = nullptr;
+                    }
+
+                    if (!animate) {
+                        for (int i = 0; i < n; ++i) {
+                            visiblePanes[i]->setContentFrozen(false);
+                            visiblePanes[i]->setGeometry(targetRects[i]);
+                        }
+                        return;
+                    }
+
+                    activeReflowGroup = new QParallelAnimationGroup(panesHolder);
+                    QList<QPointer<FilePane>> animatedPanes;
+
+                    for (int i = 0; i < n; ++i) {
+                        FilePane *p = visiblePanes[i];
+                        QRect startR = p->geometry();
+                        QRect endR = targetRects[i];
+                        if (startR == endR) continue;
+
+                        p->setContentFrozen(true);
+                        animatedPanes.append(p);
+
+                        QPropertyAnimation *anim = new QPropertyAnimation(p, "geometry", activeReflowGroup);
+                        anim->setDuration(Theme::kReflowAnimMs);
+                        anim->setStartValue(startR);
+                        anim->setEndValue(endR);
+                        anim->setEasingCurve(QEasingCurve::OutQuint);
+                        activeReflowGroup->addAnimation(anim);
+                    }
+
+                    if (activeReflowGroup->animationCount() > 0) {
+                        Theme::beginHighRefreshAnim();
+                        connect(activeReflowGroup, &QParallelAnimationGroup::finished, this, [this, animatedPanes]() {
+                            Theme::endHighRefreshAnim();
+                            for (const auto &p : animatedPanes) {
+                                if (p) p->setContentFrozen(false);
+                            }
+                            activeReflowGroup = nullptr;
+                        });
+                        activeReflowGroup->start(QAbstractAnimation::DeleteWhenStopped);
+                    } else {
+                        delete activeReflowGroup;
+                        activeReflowGroup = nullptr;
+                    }
                 }
-                }
+
                 void MainWindow::equalizePaneSizes()
                 {
-                ui->splitter->setStretchFactor(0, 0);
-                ui->splitter->setStretchFactor(1, 1);
-                int treeWidth = leftSidebarCard ? leftSidebarCard->width() : Theme::kDefaultTreeWidth;
-                if (treeWidth < 180 || treeWidth > 320) {
-                treeWidth = Theme::kDefaultTreeWidth;
+                    ui->splitter->setStretchFactor(0, 0);
+                    ui->splitter->setStretchFactor(1, 1);
+                    int treeWidth = leftSidebarCard ? leftSidebarCard->width() : Theme::kDefaultTreeWidth;
+                    if (treeWidth < 180 || treeWidth > 320) {
+                        treeWidth = Theme::kDefaultTreeWidth;
+                    }
+                    int totalWidth = ui->splitter->width();
+                    if (totalWidth <= treeWidth) totalWidth = width() - Theme::kOuterMargin * 2;
+                    int rightWidth = qMax(200, totalWidth - treeWidth - Theme::kPaneSpacing);
+                    ui->splitter->setSizes({treeWidth, rightWidth});
+                    layoutPanesAnimated(false);
+                    updateSearchBarGeometry();
                 }
-                int totalWidth = ui->splitter->width();
-                if (totalWidth <= treeWidth) totalWidth = width() - Theme::kOuterMargin * 2;
-                int rightWidth = qMax(200, totalWidth - treeWidth - Theme::kPaneSpacing);
-                ui->splitter->setSizes({treeWidth, rightWidth});
-                layoutPanesAnimated(false);
-                updateSearchBarGeometry();
-                }
+
                 void MainWindow::openPathInActivePane(const QString &path)
                 {
                     if (!activePane) {
@@ -789,7 +851,9 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                 {
                     QAbstractItemView *tv = pane->currentView();
                     QModelIndex index = tv->indexAt(pos);
-                    QMenu menu(this);
+                    QMenu *menuPtr = Theme::createGlassMenu(this);
+                    QMenu &menu = *menuPtr;
+
 
                     if (index.isValid()) {
                         QString path = fileModel->filePath(index);
@@ -851,6 +915,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                     });
 
                     menu.exec(tv->viewport()->mapToGlobal(pos));
+                    menuPtr->deleteLater();
                 }
 
                 // ==========================================
@@ -858,7 +923,9 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                 // ==========================================
                 void MainWindow::setupBookmarks()
                 {
-                    bookmarksMenu = new QMenu("Bookmarks", this);
+                    bookmarksMenu = Theme::createGlassMenu(this);
+                    bookmarksMenu->setTitle("Bookmarks");
+
                     loadBookmarks();
                     updateBookmarksMenu();
                 }
@@ -971,7 +1038,9 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
 
                 void MainWindow::setupViewMenu()
                 {
-                    viewMenu = new QMenu("View", this);
+                    viewMenu = Theme::createGlassMenu(this);
+                    viewMenu->setTitle("View");
+
                     QActionGroup *viewGroup = new QActionGroup(this);
                     viewGroup->setExclusive(true);
 
@@ -1011,9 +1080,9 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         connect(topGlassBar, &TopGlassBar::goUpRequested, this, &MainWindow::on_action_7_triggered);
                         connect(topGlassBar, &TopGlassBar::goHomeRequested, this, &MainWindow::on_action_8_triggered);
                         connect(topGlassBar, &TopGlassBar::deleteRequested, this, &MainWindow::on_action_2_triggered);
-                        connect(topGlassBar, &TopGlassBar::settingsRequested, this, [this]()  {
-                        QMessageBox::information(this, "Settings", "Настройки внешнего вида проводника.");
-                        });
+//                        connect(topGlassBar, &TopGlassBar::settingsRequested, this, [this]()  {
+//                        QMessageBox::information(this, "Settings", "Настройки внешнего вида проводника.");
+//                        });
                         connect(topGlassBar, &TopGlassBar::helpRequested, this, [this]()  {
                         QMessageBox::information(this, "Справка",
                         "Горячие клавиши:\n"
@@ -1125,29 +1194,30 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         sideLayout->addWidget(devHeader);
                         // Дерево папок (отступ 16px от Mounted devices обеспечивается spacing=16)
                         ui->treeView->setStyleSheet(
-                        QString(
-                        "QTreeView {"
-                        "  background: transparent;"
-                        "  border: none;"
-                        "  color: #1C1C1E;"
-                        "  font-family: %1;"
-                        "  font-size: 12px;"
-                        "  outline: none;"
-                        "}"
-                        "QTreeView::item {"
-                        "  height: 24px;"
-                        "  border-radius: 6px;"
-                        "  padding-left: 2px;"
-                        "}"
-                        "QTreeView::item:selected {"
-                        "  background-color: rgba(255, 255, 255, 130);"
-                        "  color: #111111;"
-                        "}"
-                        "QTreeView::item:hover:!selected {"
-                        "  background-color: rgba(255, 255, 255, 75);"
-                        "}"
-                        ).arg(Theme::fontFamily())
+                            QString(
+                                "QTreeView {"
+                                "  background: transparent;"
+                                "  border: none;"
+                                "  color: #1C1C1E;"
+                                "  font-family: '%1';"
+                                "  font-size: 12px;"
+                                "  outline: none;"
+                                "}"
+                                "QTreeView::item {"
+                                "  height: 24px;"
+                                "  border-radius: 8px;"
+                                "  padding-left: 2px;"
+                                "}"
+                                "QTreeView::item:selected {"
+                                "  background-color: rgba(10, 132, 255, 82);"
+                                "  color: #111111;"
+                                "}"
+                                "QTreeView::item:hover:!selected {"
+                                "  background-color: rgba(10, 132, 255, 40);"
+                                "}"
+                            ).arg(Theme::fontFamily())
                         );
+
                         sideLayout->addWidget(ui->treeView, 1);
                         ui->splitter->insertWidget(0, leftSidebarCard);
                         QTimer::singleShot(0, this, [this]() { rebuildLeftBookmarks(); });
@@ -1371,11 +1441,11 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         "}"
                         "QPushButton::menu-indicator { image: none; width: 0px; height: 0px; }"
                         );
-                        QMenu *addBmMenu = new QMenu(addBookmarkBtn);
-                        addBmMenu->setWindowFlags(addBmMenu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-                        Theme::applyGlassMenuStyle(addBmMenu);
+                        QMenu *addBmMenu = Theme::createGlassMenu(addBookmarkBtn);
                         QAction *addFolderAct = addBmMenu->addAction("Добавить папку...");
+                        addBmMenu->addSeparator();
                         QAction *addAppAct = addBmMenu->addAction("Добавить программу или файл...");
+
                         addBookmarkBtn->setMenu(addBmMenu);
                         connect(addFolderAct, &QAction::triggered, this,[this]() {
                         QString dir = QFileDialog::getExistingDirectory(this, "Выберите папку для избранного", QDir::homePath());
@@ -1398,7 +1468,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         rightAreaLayout->addWidget(bookmarksBoard, 1);
                         bookmarksBoard->installEventFilter(this);
                         ui->splitter->addWidget(rightAreaContainer);
-                        rebuildBookmarksBoard();
+                        QTimer::singleShot(0, this, &MainWindow::rebuildBookmarksBoard);
                         }
                         void MainWindow::rebuildBookmarksBoard()
                         {
@@ -1451,12 +1521,15 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         }
                         });
                         connect(itemBtn, &QToolButton::customContextMenuRequested, this, [this, itemBtn, path](const QPoint &pos) {
-                        QMenu ctx(this);
+                            QMenu *ctxPtr = Theme::createGlassMenu(this);
+                            QMenu &ctx = *ctxPtr;
+
                         QAction *delAct = ctx.addAction("Удалить из избранного");
                         connect(delAct, &QAction::triggered, this, [this, path]() {
                         removeBookmark(path);
                         });
                         ctx.exec(itemBtn->mapToGlobal(pos));
+                        ctxPtr->deleteLater();
                         });
                         bookmarksGrid->addWidget(itemBtn, idx / columns, idx % columns);
                         idx++;
@@ -1464,34 +1537,37 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         }
                         void MainWindow::updateWorkspaceState(bool animatePanes)
                         {
-                        int activePanesCount = 0;
-                        for (FilePane *p : panes) {
-                        if (!p->isDetached()) activePanesCount++;
-                        }
-                        if (activePanesCount == 0) {
-                        // При n = 0 в левом баре НЕТ Bookmarks и приложений, хлебных крошек НЕТ
-                        if (leftBookmarksSection) leftBookmarksSection->hide();
-                        if (breadcrumbContainer) breadcrumbContainer->hide();
-                        if (panesHolder) panesHolder->hide();
-                        if (bookmarksBoard) {
-                        QTimer::singleShot(0, this, [this]() { rebuildBookmarksBoard(); });
-                        bookmarksBoard->show();
-                        }
-                        } else {
-                        // При n >= 1 избранное появляется в левом баре (если добавлено)
-                        if (leftBookmarksSection) {
-                        QTimer::singleShot(0, this, [this]() { rebuildLeftBookmarks(); });
+                            int activePanesCount = 0;
+                            for (FilePane *p : panes) {
+                                if (!p->isDetached()) activePanesCount++;
+                            }
 
-                        leftBookmarksSection->setVisible(!bookmarks.isEmpty());
+                            // Добавьте эту проверку: если мы тащим последнюю панель, не скрываем контейнер
+                            bool isDraggingLastPane = (panes.size() > 0 && activePanesCount == 0);
+
+                            if (activePanesCount == 0 && !isDraggingLastPane) {
+                                if (leftBookmarksSection) leftBookmarksSection->hide();
+                                if (breadcrumbContainer) breadcrumbContainer->hide();
+                                if (panesHolder) panesHolder->hide();
+                                if (bookmarksBoard) {
+                                    rebuildBookmarksBoard();
+                                    bookmarksBoard->show();
+                                }
+                            } else {
+                                if (leftBookmarksSection) {
+                                    // Заменяем синхронный вызов на асинхронный, чтобы не было фризов
+                                    QTimer::singleShot(0, this, &MainWindow::rebuildLeftBookmarks);
+                                    leftBookmarksSection->setVisible(!bookmarks.isEmpty());
+                                }
+                                if (bookmarksBoard) bookmarksBoard->hide();
+                                if (breadcrumbContainer) breadcrumbContainer->show();
+                                if (panesHolder) panesHolder->show();
+                            }
+                            layoutPanesAnimated(animatePanes);
+                            updatePaneHighlights();
+                            updateSearchBarGeometry();
                         }
-                        if (bookmarksBoard) bookmarksBoard->hide();
-                        if (breadcrumbContainer) breadcrumbContainer->show();
-                        if (panesHolder) panesHolder->show();
-                        }
-                        layoutPanesAnimated(animatePanes);
-                        updatePaneHighlights();
-                        updateSearchBarGeometry();
-                        }
+
                         // ==========================================
                         // Поиск (1/6 высоты правого бара от нижнего края, центр по горизонтали) и фон
                         // ==========================================
@@ -1549,16 +1625,6 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                         }
                             bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                             {
-                                if (event->type() == QEvent::Polish) {
-                                        if (QMenu *menu = qobject_cast<QMenu*>(watched)) {
-                                            if (!menu->property("_glassStyled").toBool()) {
-                                                menu->setProperty("_glassStyled", true);
-                                                menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-                                                Theme::applyGlassMenuStyle(menu);
-                                            }
-                                        }
-                                    }
-
                             if (watched && watched->objectName() == "WorkspaceBox" && event->type() == QEvent::Resize) {
                                 QWidget *wb = qobject_cast<QWidget*>(watched);
                                 const int side = Theme::kOuterMargin; // 8px слева и справа
@@ -1603,7 +1669,7 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                             cutout.addRoundedRect(QRectF(0, -r, w, r * 2), r, r);
 
                             QPainterPath finalBar = outer.subtracted(cutout);
-                            p.fillPath(finalBar, Theme::surfaceColor());
+                            p.fillPath(finalBar, ThemeManager::instance()->current().statusBar);
                             return true;
                         }
 
@@ -1664,7 +1730,83 @@ MainWindow::MainWindow(const QString &initialPath, QWidget *parent)
                             painter.fillRect(rect(), QColor(0, 0, 0, 0));
 
                             QRect innerRect = rect().adjusted(0, Theme::kTopBarHeight, 0, -Theme::kBottomBarHeight);
-                            painter.fillRect(innerRect, Theme::windowUnderlayColor());
+                            painter.fillRect(innerRect, ThemeManager::instance()->current().background);
 
                             QMainWindow::paintEvent(event);
+                        }
+                        void MainWindow::showEvent(QShowEvent *event)
+                        {
+                            QMainWindow::showEvent(event);
+                            // ДОБАВЛЕНА ПРОВЕРКА !testAttribute(Qt::WA_DontShowOnScreen)
+                            if (!m_blurApplied && !testAttribute(Qt::WA_DontShowOnScreen)) {
+                                m_blurApplied = true;
+                                QTimer::singleShot(15, this, [this]() {
+                                    PlatformHelper::enableGlassBlur(this);
+                                });
+                            }
+                        }
+                        void MainWindow::applyTheme()
+                        {
+                            const ThemeConfig &cfg = ThemeManager::instance()->current();
+
+                            auto toRgbaCss = [](const QColor &c) {
+                                return QString("rgba(%1, %2, %3, %4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+                            };
+
+                            QString textHex = cfg.isDarkText ? "#F2F2F7" : "#1C1C1E";
+                            QString navCss = toRgbaCss(cfg.navigation);
+                            QString workCss = toRgbaCss(cfg.workspace);
+                            QString contourCss = toRgbaCss(cfg.contour);
+
+                            // 1. Левый бар (Navigation) + контур (Contour)
+                            if (leftSidebarCard) {
+                                leftSidebarCard->setStyleSheet(QString(
+                                    "#LeftSidebarCard { background-color: %1; border: 1px solid %2; border-radius: 12px; }"
+                                    "QLabel#SidebarSectionTitle { color: %3; font-family: %4; font-size: 12px; font-weight: 500; background: transparent; }"
+                                ).arg(navCss, contourCss, textHex, Theme::fontFamily()));
+                            }
+
+                            if (ui->treeView) {
+                                ui->treeView->setStyleSheet(QString(
+                                    "QTreeView { background: transparent; border: none; color: %1; font-family: '%2'; font-size: 12px; outline: none; }"
+                                    "QTreeView::item { height: 24px; border-radius: 8px; padding-left: 2px; }"
+                                    "QTreeView::item:selected { background-color: rgba(10, 132, 255, 95); color: #FFFFFF; }"
+                                    "QTreeView::item:hover:!selected { background-color: rgba(10, 132, 255, 45); }"
+                                ).arg(textHex, Theme::fontFamily()));
+                            }
+
+                            // 2. Стартовая доска Bookmarks (Workspace + Contour)
+                            if (bookmarksBoard) {
+                                bookmarksBoard->setStyleSheet(QString(
+                                    "#BookmarksBoardCard { background-color: %1; border: 1px solid %2; border-radius: 12px; }"
+                                ).arg(workCss, contourCss));
+                            }
+
+                            // 3. Верхний и нижний бары (Header и Status bar)
+                            if (topGlassBar) {
+                                topGlassBar->setStyleSheet(QString(
+                                    "QPushButton { color: %1; background: transparent; border: none; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
+                                    "QPushButton:hover { background-color: rgba(128, 128, 128, 45); }"
+                                ).arg(textHex));
+                                topGlassBar->update();
+                            }
+
+                            if (bottomGlassBar) {
+                                bottomGlassBar->setStyleSheet(QString(
+                                    "#BottomGlassBar { background: transparent; border: none; }"
+                                    "QPushButton#ControlPanelBtn { background: transparent; border: none; border-radius: 6px; color: %1; font-family: %2; font-size: 12px; padding: 4px 12px; }"
+                                    "QPushButton#ControlPanelBtn:hover { background-color: rgba(128, 128, 128, 45); }"
+                                ).arg(textHex, Theme::fontFamily()));
+                                bottomGlassBar->update();
+                            }
+
+                            // 4. Все открытые карточки FilePane (Workspace + Contour)
+                            for (FilePane *p : panes) {
+                                if (p) p->setActive(p == activePane && panes.size() >= 2);
+                            }
+
+                            updateBreadcrumbs(activePane ? activePane->currentPath() : QString());
+                            rebuildLeftBookmarks();
+                            rebuildBookmarksBoard();
+                            update();
                         }

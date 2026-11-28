@@ -1,5 +1,6 @@
 #include "topglassbar.h"
 #include "Theme.h"
+#include "thememanager.h"
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QFrame>
@@ -9,6 +10,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
+#include "settingsdialog.h"
+#include <QPointer>
+
+
 
 TopGlassBar::TopGlassBar(QMenu *viewMenu, QMenu *bookmarksMenu, QWidget *parent)
     : QWidget(parent)
@@ -83,7 +88,8 @@ TopGlassBar::TopGlassBar(QMenu *viewMenu, QMenu *bookmarksMenu, QWidget *parent)
     };
 
     QPushButton *fileBtn = addBarButton("File");
-    QMenu *fileMenu = new QMenu(this);
+    QMenu *fileMenu = Theme::createGlassMenu(this);
+
     fileMenu->addAction("Новая папка", this, &TopGlassBar::newFolderRequested);
     fileMenu->addAction("Новая панель (Ctrl+T)", this, &TopGlassBar::newPaneRequested);
     fileMenu->addSeparator();
@@ -93,7 +99,8 @@ TopGlassBar::TopGlassBar(QMenu *viewMenu, QMenu *bookmarksMenu, QWidget *parent)
     addSep();
 
     QPushButton *editBtn = addBarButton("Edit");
-    QMenu *editMenu = new QMenu(this);
+    QMenu *editMenu = Theme::createGlassMenu(this);
+
     editMenu->addAction("Вверх (Backspace)", this, &TopGlassBar::goUpRequested);
     editMenu->addAction("Домой", this, &TopGlassBar::goHomeRequested);
     editMenu->addSeparator();
@@ -113,7 +120,21 @@ TopGlassBar::TopGlassBar(QMenu *viewMenu, QMenu *bookmarksMenu, QWidget *parent)
     addSep();
 
     QPushButton *settingsBtn = addBarButton("Settings");
-    connect(settingsBtn, &QPushButton::clicked, this, &TopGlassBar::settingsRequested);
+    connect(settingsBtn, &QPushButton::clicked, this, [this]() {
+        emit settingsRequested();
+
+        static QPointer<SettingsDialog> s_settingsDlg;
+        if (!s_settingsDlg) {
+            s_settingsDlg = new SettingsDialog();
+            if (this->window()) {
+                s_settingsDlg->move(this->window()->geometry().center() - s_settingsDlg->rect().center());
+            }
+            s_settingsDlg->show();
+        } else {
+            s_settingsDlg->raise();
+            s_settingsDlg->activateWindow();
+        }
+    });
 
     addSep();
 
@@ -207,7 +228,8 @@ void TopGlassBar::paintEvent(QPaintEvent *)
     QPainterPath finalBar = outer.subtracted(cutout);
 
     // Заливаем цветом поверхности
-    p.fillPath(finalBar, Theme::surfaceColor());
+    p.fillPath(finalBar, ThemeManager::instance()->current().header);
+
 }
 
 

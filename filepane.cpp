@@ -1,4 +1,5 @@
 #include "filepane.h"
+#include "thememanager.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
@@ -25,6 +26,8 @@
 #include <Theme.h>
 #include <QVariantAnimation>
 #include <QSet>
+#include <QScrollBar>
+
 FilePane::FilePane(QFileSystemModel *model, QWidget *parent)
     : QFrame(parent), m_model(model)
 {
@@ -112,16 +115,20 @@ FilePane::FilePane(QFileSystemModel *model, QWidget *parent)
         "  padding: 4px;"
         "}"
         "QListView::item:selected {"
-        "  background-color: rgba(165, 203, 238, 175);"
+        "  background-color: rgba(10, 132, 255, 82);"
         "  color: #111111;"
         "}"
         "QListView::item:hover:!selected {"
-        "  background-color: rgba(0, 0, 0, 10);"
+        "  background-color: rgba(10, 132, 255, 40);"
         "}"
         "QTableView::item:selected {"
-        "  background-color: rgba(165, 203, 238, 175);"
+        "  background-color: rgba(10, 132, 255, 82);"
         "  color: #111111;"
         "}"
+        "QTableView::item:hover:!selected {"
+        "  background-color: rgba(10, 132, 255, 40);"
+        "}"
+
         "QHeaderView::section {"
         "  background-color: #ECEAE3;"
         "  color: #444444;"
@@ -152,6 +159,9 @@ FilePane::FilePane(QFileSystemModel *model, QWidget *parent)
     m_iconView->setMovement(QListView::Static);
     m_iconView->setWordWrap(true);
     m_iconView->setUniformItemSizes(true);
+//    m_iconView->setLayoutMode(QListView::Batched);
+//    m_iconView->setBatchSize(40);
+
     m_iconView->setSpacing(10);
     m_iconView->hide();
 
@@ -174,6 +184,7 @@ void FilePane::setupView(QAbstractItemView *view)
     view->setAcceptDrops(true);
     view->viewport()->setAcceptDrops(true);
     view->viewport()->installEventFilter(this);
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     connect(view, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex &index) {
         emit activated(this);
@@ -236,7 +247,12 @@ void FilePane::setCurrentPath(const QString &path)
     if (idx.isValid() || path.isEmpty()) {
         m_tableView->setRootIndex(idx);
         m_iconView->setRootIndex(idx);
+    } else {
+        // Если путь битый, откатываемся в корень
+        m_tableView->setRootIndex(QModelIndex());
+        m_iconView->setRootIndex(QModelIndex());
     }
+    // ... дальше обновление заголовка ...
 
     // Обновляем заголовок по центру шапки карточки
     if (path.isEmpty()) {
@@ -334,6 +350,9 @@ bool FilePane::eventFilter(QObject *watched, QEvent *event)
                 return QFrame::eventFilter(watched, event);
                 }
     if (m_isDraggingPane && (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::FocusOut)) {
+        if (m_dragEmitted) {
+            return QFrame::eventFilter(watched, event);
+        }
         m_isDraggingPane = false;
         m_ghostSpawned = false;
         m_isDetached = false;
@@ -492,41 +511,42 @@ bool FilePane::eventFilter(QObject *watched, QEvent *event)
                 }
 void FilePane::setContentFrozen(bool frozen)
 {
-    Q_UNUSED(frozen);
     if (m_iconView) {
-            m_iconView->setResizeMode(frozen ? QListView::Fixed : QListView::Adjust);
-            if (!frozen) {
-                m_iconView->doItemsLayout();
+        m_iconView->setResizeMode(frozen ? QListView::Fixed : QListView::Adjust);
+        if (!frozen) {
+            if (m_iconView->horizontalScrollBar()) {
+                m_iconView->horizontalScrollBar()->setValue(0);
             }
+            updateGridMetrics();
+            m_iconView->viewport()->update();
         }
-    if (m_tableView) {
-        m_tableView->setUpdatesEnabled(true);
-        m_tableView->viewport()->update();
-    }
-    if (m_iconView) {
-        m_iconView->setUpdatesEnabled(true);
-        m_iconView->viewport()->update();
     }
 }
+
 
 void FilePane::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
 
+    const ThemeConfig &cfg = ThemeManager::instance()->current();
+
     QRectF cardRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath path;
     path.addRoundedRect(cardRect, Theme::kCardRadius, Theme::kCardRadius);
 
-    p.fillPath(path, Theme::surfaceColor());
+    p.fillPath(path, cfg.workspace);
 
+    QColor borderCol = cfg.contour;
     if (m_isActive) {
-        p.setPen(QPen(QColor(255, 255, 255, 170), 1.2));
+        borderCol = borderCol.lighter(135);
+        p.setPen(QPen(borderCol, 1.4));
     } else {
-        p.setPen(QPen(QColor(0, 0, 0, 35), 1.0));
+        p.setPen(QPen(borderCol, 1.0));
     }
     p.drawPath(path);
 }
+
 
 void FilePane::performFileDrop(const QList<QUrl> &urls, const QString &targetDir, bool isCopy)
                 {
@@ -621,13 +641,15 @@ void FilePane::performFileDrop(const QList<QUrl> &urls, const QString &targetDir
                 QFrame::mouseReleaseEvent(event);
                 }
                 FloatingPaneGhost::FloatingPaneGhost(const QString &folderTitle, const QRect &startRect, const QPoint &cursorPos)
-                    : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
+                    : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowTransparentForInput),
                       m_title(folderTitle),
                       m_folderIcon(":/icons/icons/folder.png")
                 {
-                    Q_UNUSED(startRect);
-                    setAttribute(Qt::WA_TranslucentBackground);
-                    setAttribute(Qt::WA_ShowWithoutActivating);
+
+                        Q_UNUSED(startRect);
+                        setAttribute(Qt::WA_TranslucentBackground);
+                        setAttribute(Qt::WA_ShowWithoutActivating);
+                        setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
                     const int targetW = 240;
                     const int targetH = 175;
@@ -713,43 +735,36 @@ void FilePane::performFileDrop(const QList<QUrl> &urls, const QString &targetDir
 
                 void FilePane::startPaneDrag(const QPoint &globalPos)
                 {
+                    if (m_isDraggingPane) return;
                     m_isDraggingPane = true;
                     m_ghostSpawned = false;
                     m_dragEmitted = false;
                     m_dragStartPos = globalPos;
                 }
 
-
                 void FilePane::updatePaneDrag(const QPoint &globalPos)
                 {
                     if (!m_isDraggingPane) return;
 
-                    // Порог начала отрыва — 24 пикселя, чтобы случайный клик не срывал панель
+                    // Создаём призрак только после сдвига > 24px (как на вашей блок-схеме)
                     if (!m_ghostSpawned) {
-                            if ((globalPos - m_dragStartPos).manhattanLength() < 24) {
-                                return;
-                            }
-                            m_ghostSpawned = true;
-                            m_isDetached = true;
-                            QRect globalCardRect(mapToGlobal(QPoint(0, 0)), size());
-                            m_ghost = new FloatingPaneGhost(m_titleLabel->text(), globalCardRect, globalPos);
-                            emit paneDragStateChanged(this, true);
+                        if ((globalPos - m_dragStartPos).manhattanLength() < 24) {
+                            return;
                         }
+                        m_ghostSpawned = true;
+                        m_isDetached = true;
+                        emit paneDragStateChanged(this, true);
+
+                        QString title = m_titleLabel ? m_titleLabel->text() : QFileInfo(m_currentPath).fileName();
+                        if (title.isEmpty()) title = "Компьютер";
+
+                        QRect startRect(mapToGlobal(QPoint(0, 0)), size());
+                        m_ghost = new FloatingPaneGhost(title, startRect, globalPos);
+                        setCursor(Qt::ClosedHandCursor);
+                    }
+
                     if (m_ghost) {
                         m_ghost->updateCursorPos(globalPos);
-
-//                        // Проверяем, находится ли курсор над другим окном MainWindow для стыковки
-//                        bool overTargetWindow = false;
-//                        QWidget *myWin = window();
-//                        for (QWidget *w : QApplication::topLevelWidgets()) {
-//                            if (w != myWin && w->isVisible() && !w->isMinimized() && w->inherits("MainWindow")) {
-//                                QRect winRect(w->mapToGlobal(QPoint(0, 0)), w->size());
-//                                if (winRect.contains(globalPos)) {
-//                                    overTargetWindow = true;
-//                                    break;
-//                                }
-//                            }
-//                        }
                     }
                 }
 
@@ -758,24 +773,36 @@ void FilePane::performFileDrop(const QList<QUrl> &urls, const QString &targetDir
                     if (!m_isDraggingPane) return;
                     m_isDraggingPane = false;
                     setCursor(Qt::ArrowCursor);
-                    setWindowOpacity(1.0);
 
-                    if (!m_ghostSpawned || !m_ghost) {
-                        m_ghostSpawned = false;
+                    if (!m_ghostSpawned) {
                         return;
                     }
 
-                    const QRect finalGhostRect = m_ghost->currentCardRect();
-                    m_ghost->hide();
-                    m_ghost->deleteLater();
-                    m_ghost = nullptr;
                     m_ghostSpawned = false;
                     m_isDetached = false;
+                    emit paneDragStateChanged(this, false);
 
-                    if (m_dragEmitted) return;
-                    m_dragEmitted = true;
-                    emit paneDraggedOut(this, globalPos, finalGhostRect);
+                    QRect ghostRect;
+                    FloatingPaneGhost *releasedGhost = m_ghost;
+                    if (m_ghost) {
+                        ghostRect = m_ghost->currentCardRect();
+                        m_ghost = nullptr; // Передаём владение в MainWindow
+                    }
+
+                    QWidget *topWin = this->window();
+                    bool outsideWindow = !topWin || !topWin->frameGeometry().contains(globalPos);
+
+                    if (outsideWindow) {
+                        m_dragEmitted = true;
+                        emit paneDraggedOut(this, globalPos, ghostRect, releasedGhost);
+                    } else {
+                        if (releasedGhost) {
+                            releasedGhost->hide();
+                            releasedGhost->deleteLater();
+                        }
+                    }
                 }
+
 
                 // ==========================================
                 // Системный буфер обмена (Ctrl+C / Ctrl+X / Ctrl+V) и переименование (F2)
