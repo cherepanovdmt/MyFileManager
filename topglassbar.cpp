@@ -1,7 +1,6 @@
 #include "topglassbar.h"
 #include "Theme.h"
 #include "platformhelper.h"
-#include "settingsdialog.h"
 #include "thememanager.h"
 #include <QFrame>
 #include <QHBoxLayout>
@@ -9,7 +8,6 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPointer>
 #include <QPushButton>
 #include <QWindow>
 
@@ -118,22 +116,8 @@ TopGlassBar::TopGlassBar(QMenu *viewMenu, QMenu *bookmarksMenu, QWidget *parent)
 
   QPushButton *settingsBtn = addBarButton("Settings");
   connect(settingsBtn, &QPushButton::clicked, this, [this]() {
-    emit settingsRequested();
-
-    static QPointer<SettingsDialog> s_settingsDlg;
-    if (!s_settingsDlg) {
-      s_settingsDlg = new SettingsDialog();
-      if (this->window()) {
-        s_settingsDlg->move(this->window()->geometry().center() -
-                            s_settingsDlg->rect().center());
-      }
-      s_settingsDlg->show();
-    } else {
-      s_settingsDlg->raise();
-      s_settingsDlg->activateWindow();
-    }
+      emit settingsRequested();
   });
-
   addSep();
 
   QPushButton *newPaneBtn = addBarButton("New panel");

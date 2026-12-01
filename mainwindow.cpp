@@ -1116,11 +1116,17 @@ void MainWindow::setupTopGlassBar() {
           &MainWindow::on_action_8_triggered);
   connect(topGlassBar, &TopGlassBar::deleteRequested, this,
           &MainWindow::on_action_2_triggered);
-  //                        connect(topGlassBar,
-  //                        &TopGlassBar::settingsRequested, this, [this]()  {
-  //                        QMessageBox::information(this, "Settings",
-  //                        "Настройки внешнего вида проводника.");
-  //                        });
+  connect(topGlassBar, &TopGlassBar::settingsRequested, this, [this]() {
+      if (!m_settingsDlg) {
+          m_settingsDlg = new SettingsDialog(this);
+          m_settingsDlg->move(frameGeometry().center()
+                              - m_settingsDlg->rect().center());
+          m_settingsDlg->show();
+      } else {
+          m_settingsDlg->raise();
+          m_settingsDlg->activateWindow();
+      }
+  });
   connect(topGlassBar, &TopGlassBar::helpRequested, this, [this]() {
     QMessageBox::information(
         this, "Справка",
@@ -1671,7 +1677,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
       event->type() == QEvent::Resize) {
     QWidget *wb = qobject_cast<QWidget *>(watched);
     const int side = Theme::kOuterMargin; // 8px слева и справа
-    const int overlap = -3;               // -4px (12 - 4 = 8px до баров!)
+    const int overlap = -4;               // -4px (12 - 4 = 8px до баров!)
     QRect r = wb->geometry();
     ui->splitter->setGeometry(r.x() + side, r.y() + overlap,
                               r.width() - side * 2, r.height() - overlap * 2);

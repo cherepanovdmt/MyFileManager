@@ -6,7 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
-
+#include <QTimer>
 struct ThemeConfig {
   QColor header;
   QColor statusBar;
@@ -61,7 +61,7 @@ private:
   explicit ThemeManager(QObject *parent = nullptr);
   void loadFromSettings();
   void saveStateToSettings();
-
+  QTimer *m_debounceTimer = nullptr;
   ThemeConfig m_current;
   QString m_currentPresetName;
   bool m_userPresetsEnabled = false;

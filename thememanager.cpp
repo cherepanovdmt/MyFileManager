@@ -11,6 +11,13 @@ ThemeManager::ThemeManager(QObject *parent) : QObject(parent) {
   m_current = builtInLight();
   m_currentPresetName = "Light";
   loadFromSettings();
+  m_debounceTimer = new QTimer(this);
+  m_debounceTimer ->setSingleShot(true);
+  m_debounceTimer ->setInterval(80);
+          connect(m_debounceTimer, &QTimer::timeout, this, [this](){
+      saveStateToSettings();
+      emit themeChanged();
+  });
 }
 
 ThemeConfig ThemeManager::builtInLight() {
@@ -157,8 +164,7 @@ void ThemeManager::setRoleColor(ColorRole role, const QColor &color) {
   int luma = qGray(m_current.workspace.rgb());
   m_current.isDarkText = (luma < 128);
 
-  saveStateToSettings();
-  emit themeChanged();
+  m_debounceTimer ->start();
 }
 
 QColor ThemeManager::roleColor(ColorRole role) const {

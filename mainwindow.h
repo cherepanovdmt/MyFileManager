@@ -10,9 +10,9 @@
 #include <QList>
 #include <QMainWindow>
 #include <QVBoxLayout>
-
+#include <QPointer>
 class ThumbnailIconProvider;
-
+class SettingsDialog;
 QT_BEGIN_NAMESPACE
 namespace Ui {
 class MainWindow;
@@ -57,7 +57,7 @@ private:
   QFileSystemModel *dirModel;
   QFileSystemModel *fileModel;
   ThumbnailIconProvider *iconProvider = nullptr;
-
+  QPointer<SettingsDialog> m_settingsDlg;
   QList<FilePane *> panes;
   FilePane *activePane = nullptr;
   QWidget *searchContainer = nullptr;
@@ -85,7 +85,6 @@ private:
   void removeBookmark(const QString &path);
   void updatePaneHighlights();
   void refreshDriveIcons();
-
   FilePane::ViewMode savedViewMode = FilePane::TableMode;
   int savedIconSize = 64;
 

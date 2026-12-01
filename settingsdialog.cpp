@@ -80,7 +80,8 @@ SettingsDialog::SettingsDialog(QWidget *parent)
       "QComboBox { background: rgba(255,255,255,0.75); border: 1px solid "
       "rgba(0,0,0,0.08); border-radius: 13px; padding: 2px 12px; font-size: "
       "12px; color: #1d1d1f; }"
-      "QComboBox::drop-down { border: none; width: 20px; }");
+      "QComboBox::drop-down { border: none; width: 20px; }"
+      "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }" );
 
   m_deletePresetBtn = new QPushButton("🗑", this);
   m_deletePresetBtn->setFixedSize(26, 26);
