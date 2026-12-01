@@ -55,12 +55,12 @@ public:
       : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint |
                              Qt::WindowStaysOnTopHint |
                              Qt::WindowTransparentForInput),
-        m_startRect(cardStartRect.translated(-winEndRect.topLeft())),
+        m_startRect(cardStartRect.translated(-winEndRect.topLeft())),       // координаты отрисовки
         m_endRect(QRect(QPoint(0, 0), winEndRect.size())), m_title(title),
         m_folderIcon(":/icons/icons/folder.png") {
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_ShowWithoutActivating);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_TranslucentBackground);     // фон прозрачный, рисуем только то, что сами нарисовали
+    setAttribute(Qt::WA_ShowWithoutActivating);     // показывайся, но не забирай фокус клавиатуры
+    setAttribute(Qt::WA_TransparentForMouseEvents); // мышка проходит сквозь
     setGeometry(winEndRect);
   }
 
