@@ -22,6 +22,7 @@ SOURCES += \
     mainwindow.cpp \
     platformhelper.cpp \
     settingsdialog.cpp \
+    smoothwindowrevealoverlay.cpp \
     thememanager.cpp \
     thumbnailiconprovider.cpp \
     topglassbar.cpp
@@ -32,6 +33,7 @@ HEADERS += \
     mainwindow.h \
     platformhelper.h \
     settingsdialog.h \
+    smoothwindowrevealoverlay.h \
     thememanager.h \
     thumbnailiconprovider.h \
     topglassbar.h
